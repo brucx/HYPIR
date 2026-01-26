@@ -35,6 +35,9 @@ class SD2Enhancer(BaseEnhancer):
         assert required_keys == input_keys, f"Missing: {missing}, Unexpected: {unexpected}"
 
         self.G.eval().requires_grad_(False)
+        # Optimization: Compile the model
+        print("Compiling UNet with torch.compile...")
+        self.G = torch.compile(self.G)
 
     def prepare_inputs(self, batch_size, prompt):
         bs = batch_size
@@ -55,9 +58,24 @@ class SD2Enhancer(BaseEnhancer):
 
     def forward_generator(self, z_lq):
         z_in = z_lq * self.vae.config.scaling_factor
+
+        # Handle batch size mismatch due to tiling
+        current_bs = z_lq.shape[0]
+        original_bs = self.inputs["timesteps"].shape[0]
+
+        if current_bs != original_bs:
+            if current_bs % original_bs != 0:
+                 raise ValueError(f"Batch size mismatch: {current_bs} vs {original_bs}")
+            n_repeats = current_bs // original_bs
+            timesteps = self.inputs["timesteps"].repeat(n_repeats)
+            encoder_hidden_states = self.inputs["c_txt"]["text_embed"].repeat(n_repeats, 1, 1)
+        else:
+            timesteps = self.inputs["timesteps"]
+            encoder_hidden_states = self.inputs["c_txt"]["text_embed"]
+
         eps = self.G(
-            z_in, self.inputs["timesteps"],
-            encoder_hidden_states=self.inputs["c_txt"]["text_embed"],
+            z_in, timesteps,
+            encoder_hidden_states=encoder_hidden_states,
         ).sample
         z = self.scheduler.step(eps, self.coeff_t, z_in).pred_original_sample
         z_out = z / self.vae.config.scaling_factor

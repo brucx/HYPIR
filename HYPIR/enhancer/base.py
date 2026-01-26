@@ -73,6 +73,7 @@ class BaseEnhancer:
         target_longest_side: int | None = None,
         patch_size: int = 512,
         stride: int = 256,
+        tile_batch_size: int = 1,
         return_type: Literal["pt", "np", "pil"] = "pt",
     ) -> torch.Tensor | np.ndarray | List[Image.Image]:
         if stride <= 0:
@@ -123,6 +124,7 @@ class BaseEnhancer:
             progress=True,
             channel=self.vae.config.latent_channels,
             desc="VAE encoding",
+            tile_batch_size=tile_batch_size,
         )(lq.to(self.weight_dtype))
 
         # Generator forward
@@ -133,6 +135,7 @@ class BaseEnhancer:
             stride=stride // vae_scale_factor,
             progress=True,
             desc="Generator Forward",
+            tile_batch_size=tile_batch_size,
         )(z_lq.to(self.weight_dtype))
         
         # Decode
@@ -145,6 +148,7 @@ class BaseEnhancer:
             progress=True,
             channel=3,
             desc="VAE decoding",
+            tile_batch_size=tile_batch_size,
         )(z.to(self.weight_dtype))
         
         x = x[..., :h1, :w1]
