@@ -167,6 +167,7 @@ def make_tiled_fn(
     device: torch.device | None = None,
     progress: bool = True,
     desc: str=None,
+    tile_batch_size: int = 1,
 ) -> Callable[[torch.Tensor], torch.Tensor]:
     # Only split the first input of function.
     def tiled_fn(x: torch.Tensor, *args, **kwargs) -> torch.Tensor:
@@ -199,20 +200,60 @@ def make_tiled_fn(
 
         indices = sliding_windows(h, w, size, stride)
         pbar_desc = f"[{desc}]: Tiled Processing" if desc else "Tiled Processing"
+
+        # Batching logic
+        indices_batches = [indices[i:i + tile_batch_size] for i in range(0, len(indices), tile_batch_size)]
+
         pbar = tqdm(
-            indices, desc=pbar_desc, disable=not progress
+            indices_batches, desc=pbar_desc, disable=not progress
         )
-        for hi, hi_end, wi, wi_end in pbar:
-            x_tile = x[..., hi:hi_end, wi:wi_end]
-            out_hi, out_hi_end, out_wi, out_wi_end = map(
-                scale_fn, (hi, hi_end, wi, wi_end)
-            )
-            if len(args) or len(kwargs):
-                kwargs.update(index=TileIndex(hi=hi, hi_end=hi_end, wi=wi, wi_end=wi_end))
-            out[..., out_hi:out_hi_end, out_wi:out_wi_end] += (
-                fn(x_tile, *args, **kwargs) * weights
-            )
-            count[..., out_hi:out_hi_end, out_wi:out_wi_end] += weights
+
+        for batch_indices in pbar:
+            # Collect input tiles
+            input_tiles = []
+            for hi, hi_end, wi, wi_end in batch_indices:
+                x_tile = x[..., hi:hi_end, wi:wi_end]
+                input_tiles.append(x_tile)
+
+            # Stack tiles: (B * N_tiles, C, H_tile, W_tile)
+            # x_tile is (B, C, H_tile, W_tile)
+            # We want to stack them along batch dim?
+            # Yes, standard layers expect (N, C, H, W).
+            # If B > 1, this works correctly: tile 1 (imgs 0..B), tile 2 (imgs 0..B) -> batch (2B, C, H, W)
+            # But we must be careful when unstacking.
+            stacked_input = torch.cat(input_tiles, dim=0)
+
+            # NOTE: If we use batching, we cannot easily pass 'index' in kwargs
+            # because there are multiple indices.
+            # Currently assuming fn doesn't need 'index' when batching is used.
+            # If args/kwargs are present, they are passed as is (replicated logic inside fn if needed?
+            # No, standard args are broadcasted or reused).
+
+            # Execute function on batch
+            output_batch = fn(stacked_input, *args, **kwargs)
+
+            # Split output back
+            # output_batch shape: (B * N_tiles, C_out, H_out_tile, W_out_tile)
+            # We split along dim 0 into chunks of size 'b'
+            output_tiles = torch.split(output_batch, b, dim=0)
+
+            if len(output_tiles) != len(batch_indices):
+                raise RuntimeError(f"Output batch size mismatch. Expected {len(batch_indices)} chunks, got {len(output_tiles)}")
+
+            for i, (hi, hi_end, wi, wi_end) in enumerate(batch_indices):
+                res_tile = output_tiles[i]
+
+                out_hi, out_hi_end, out_wi, out_wi_end = map(
+                    scale_fn, (hi, hi_end, wi, wi_end)
+                )
+
+                # We skip passing 'index' to kwargs because we already called fn.
+
+                out[..., out_hi:out_hi_end, out_wi:out_wi_end] += (
+                    res_tile * weights
+                )
+                count[..., out_hi:out_hi_end, out_wi:out_wi_end] += weights
+
         out = out / count
         return out
 

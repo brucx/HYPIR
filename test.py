@@ -31,6 +31,8 @@ def parse_args():
                         help="Size of the patches to process.")
     parser.add_argument("--stride", type=int, default=256,
                         help="Stride for the patches.")
+    parser.add_argument("--tile_batch_size", type=int, default=1,
+                        help="Batch size for tiled processing. Increase for faster inference on high-memory GPUs.")
     parser.add_argument("--lq_dir", type=str, required=True,
                         help="Directory containing low-quality images. Support nested directories.")
     parser.add_argument("--scale_by", type=str, default="factor", choices=["factor", "longest_side"],
@@ -141,6 +143,7 @@ if __name__ == "__main__":
             target_longest_side=args.target_longest_side,
             patch_size=args.patch_size,
             stride=args.stride,
+            tile_batch_size=args.tile_batch_size,
             return_type="pil",
         )[0]
         result.save(result_path)
