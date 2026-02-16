@@ -42,6 +42,7 @@ class RealESRGANDataset(data.Dataset):
         betap_range2,
         sinc_prob2,
         final_sinc_prob,
+        kernel_range,
         p_empty_prompt,
         return_file_name=False,
     ):
@@ -75,12 +76,10 @@ class RealESRGANDataset(data.Dataset):
         self.use_hflip = use_hflip
         self.use_rot = use_rot
 
-        # kernel size ranges from 7 to 21
-        self.kernel_range = [2 * v + 1 for v in range(3, 11)]
-        # TODO: kernel range is now hard-coded, should be in the configure file
+        self.kernel_range = kernel_range
         # convolving with pulse tensor brings no blurry effect
-        self.pulse_tensor = torch.zeros(21, 21).float()
-        self.pulse_tensor[10, 10] = 1
+        self.pulse_tensor = torch.zeros(self.blur_kernel_size2, self.blur_kernel_size2).float()
+        self.pulse_tensor[self.blur_kernel_size2 // 2, self.blur_kernel_size2 // 2] = 1
 
         self.p_empty_prompt = p_empty_prompt
         self.return_file_name = return_file_name
@@ -145,7 +144,7 @@ class RealESRGANDataset(data.Dataset):
         # ------------------------ Generate kernels (used in the first degradation) ------------------------ #
         kernel_size = random.choice(self.kernel_range)
         if np.random.uniform() < self.sinc_prob:
-            # this sinc filter setting is for kernels ranging from [7, 21]
+            # this sinc filter setting is for kernels ranging from [min(kernel_range), max(kernel_range)]
             if kernel_size < 13:
                 omega_c = np.random.uniform(np.pi / 3, np.pi)
             else:
@@ -164,7 +163,7 @@ class RealESRGANDataset(data.Dataset):
                 noise_range=None,
             )
         # pad kernel
-        pad_size = (21 - kernel_size) // 2
+        pad_size = (self.blur_kernel_size - kernel_size) // 2
         kernel = np.pad(kernel, ((pad_size, pad_size), (pad_size, pad_size)))
 
         # ------------------------ Generate kernels (used in the second degradation) ------------------------ #
@@ -189,14 +188,14 @@ class RealESRGANDataset(data.Dataset):
             )
 
         # pad kernel
-        pad_size = (21 - kernel_size) // 2
+        pad_size = (self.blur_kernel_size2 - kernel_size) // 2
         kernel2 = np.pad(kernel2, ((pad_size, pad_size), (pad_size, pad_size)))
 
         # ------------------------------------- the final sinc kernel ------------------------------------- #
         if np.random.uniform() < self.final_sinc_prob:
             kernel_size = random.choice(self.kernel_range)
             omega_c = np.random.uniform(np.pi / 3, np.pi)
-            sinc_kernel = circular_lowpass_kernel(omega_c, kernel_size, pad_to=21)
+            sinc_kernel = circular_lowpass_kernel(omega_c, kernel_size, pad_to=self.blur_kernel_size2)
             sinc_kernel = torch.FloatTensor(sinc_kernel)
         else:
             sinc_kernel = self.pulse_tensor
